@@ -16,8 +16,8 @@ YELLOW  = (255 , 255 , 0)
 
 pygame.display.set_caption("First Game")
 
-FPS = 60
-VEL = 5 #Velocity Of The Ship
+FPS = 90
+VEL = 8 #Velocity Of The Ship
 BULLET_VEL = 8 #Velocity Of The Bullet
 MAX_BULLETS = 8 #Atmost bullets we can hit at a time(1 fram reset main)
 
@@ -153,13 +153,13 @@ def main():
 					#yellow.x is the top left corner and same is yellow.y -2 -> bullet height
 					bullet = pygame.Rect(yellow.x + yellow.width , yellow.y + yellow.height//2 - 2 , 10 , 15)
 					yellow_bullets.append(bullet)
-					# BULLET_FIRE_SOUND.play()
-
+					BULLET_FIRE_SOUND.play()
+#
 				if event.key == pygame.K_RCTRL and len(red_bullets) < MAX_BULLETS:
 					#red will send bullet from its left side i.e top left corner so no width required
 					bullet = pygame.Rect(red.x , red.y + red.height//2 - 2 , 10 , 15)
 					red_bullets.append(bullet)
-					# BULLET_FIRE_SOUND.play()
+					BULLET_FIRE_SOUND.play()
 
 			if event.type == RED_HIT:
 				BULLET_HIT_SOUND.play()	
