@@ -126,3 +126,124 @@ class SpaceDuel:
     @property
     def done(self):
         return self.reason is not None
+
+    @property
+    def can_fire(self):
+        """Yellow and Red fire masks for the upcoming action, including mid-action reloads."""
+        if self.done:
+            return False, False
+        last = min(self.tick + REPEAT, ROUND_TICKS - 1)
+        return self.yellow.ready_by(last), self.red.ready_by(last)
+
+    def observations(self):
+        return observe(self.yellow, self.red, self.tick), observe(self.red, self.yellow, self.tick)
+
+    def step(self, yellow_action, red_action):
+        """Return ((yellow_obs, red_obs), yellow_reward, done) after up to five ticks.
+
+        Reward is 0.1 per net HP dealt, plus +1/0/-1 for a win/draw/loss.
+        On termination inspect self.winner and self.reason, then call reset().
+        """
+        if self.done:
+            raise RuntimeError("Round finished. Call reset() before step().")
+        ym, yf = yellow_action
+        rm, rf = red_action
+        if not (0 <= ym < N_MOVES and 0 <= rm < N_MOVES):
+            raise ValueError("Move IDs must be in 0..8")
+        y_move, r_move = MOVES[ym], MOVES[rm]
+        y, r = self.yellow, self.red
+        start, y0, r0 = self.tick, y.y, r.y
+        old_lead = y.hp - r.hp
+
+        for _ in range(REPEAT):
+            self.tick += 1
+            y.move(*y_move)
+            r.move(*r_move)
+            to_red, to_yellow = y.advance(r), r.advance(y)
+            y.hp = max(0, y.hp - to_yellow)
+            r.hp = max(0, r.hp - to_red)
+
+            if not y.hp or not r.hp:
+                self.reason = "knockout"
+                break
+            if self.tick >= ROUND_TICKS:
+                self.reason = "timeout"
+                break
+            y.weapon(self.tick, yf)
+            r.weapon(self.tick, rf)
+            if y.loaded + y.reserve + r.loaded + r.reserve == 0:
+                self.reason = "ammo"
+                break
+
+        y.vy = (y.y - y0) / (self.tick - start)
+        r.vy = (r.y - r0) / (self.tick - start)
+        lead = y.hp - r.hp
+        reward = 0.1 * (lead - old_lead)  # Net HP damage this decision.
+        if self.done:
+            self.winner = "yellow" if lead > 0 else "red" if lead < 0 else "draw"
+            reward += (lead > 0) - (lead < 0)
+        return self.observations(), reward, self.done
+
+    def render(self):
+        """Optional playback at game speed. Return False if the window is closed."""
+        import pygame as pg
+
+        if self.screen is None:
+            pg.display.init()
+            pg.font.init()
+            self.screen = pg.display.set_mode((1200, 800))
+            pg.display.set_caption("Space Duel")
+            self.font, self.clock = pg.font.Font(None, 32), pg.time.Clock()
+        for event in pg.event.get():
+            if event.type == pg.QUIT:
+                self.close()
+                return False
+
+        screen = self.screen
+        screen.fill((5, 9, 22))
+        pg.draw.rect(screen, (30, 40, 62), (595, 56, 10, 744))
+        for ship, color in ((self.yellow, (255, 220, 55)), (self.red, (255, 85, 85))):
+            x, y, d = round(8 * ship.x), round(8 * ship.y), ship.direction
+            tail = x if d == 1 else x + 45
+            points = [(tail, y), (tail + 45*d, y + 27), (tail, y + 55), (tail + 10*d, y + 27)]
+            pg.draw.polygon(screen, color, points)
+            for bx, by in ship.bullets:
+                pg.draw.rect(screen, color, (round(8*bx), round(8*by), 10, 15))
+            label = f"HP {ship.hp}    Ammo {ship.loaded}/{ship.reserve}"
+            if ship.reload_at:
+                label += f"    Reload {(ship.reload_at - self.tick)/FPS:.1f}s"
+            status = self.font.render(label, True, color)
+            screen.blit(status, (16 if d == 1 else 1184 - status.get_width(), 16))
+        title = f"{(ROUND_TICKS - self.tick)/FPS:.1f}s"
+        if self.done:
+            title = f"{self.winner.upper()}  ({self.reason})"
+        clock = self.font.render(title, True, (245, 247, 255))
+        screen.blit(clock, clock.get_rect(center=(600, 28)))
+        pg.display.flip()
+        self.clock.tick(FPS // REPEAT)
+        return True
+
+    def close(self):
+        if self.screen is not None:
+            import pygame as pg
+            pg.display.quit()
+            self.screen = None
+
+
+if __name__ == "__main__":
+    import random
+    import sys
+
+    env, rng = SpaceDuel(), random.Random(42)
+    watch = "--watch" in sys.argv
+    while not env.done:
+        env.step((rng.randrange(N_MOVES), True), (rng.randrange(N_MOVES), True))
+        if watch and not env.render():
+            break
+    if env.done:
+        print(f"{env.winner} ({env.reason}) | HP {env.yellow.hp}-{env.red.hp} | {env.tick/FPS:.2f}s")
+        if env.screen is not None:  # Show the result only during interactive playback.
+            for _ in range(5 * FPS // REPEAT):
+                if not env.render():
+                    break
+    env.close()
