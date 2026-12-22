@@ -138,89 +138,13 @@ class SpaceDuel:
         return self.yellow.ready_by(last), self.red.ready_by(last)
 
     def observations(self):
-        """Build raw observation dicts for both pilots at the current tick.
-
-        Inputs:
-            None. Reads current engine state (`tick`, both ships, active
-            bullets, `can_fire`, `winner`, and `reason`).
-
-        Returns:
-            tuple[dict, dict]: ``(yellow_obs, red_obs)``, two independent
-            pilot-centric views with no padding or bullet filtering. Each
-            dict has the schema::
-
-                {
-                    "elapsed_s": float,          # seconds since round start (0..100)
-                    "time_remaining_s": float,   # seconds left in round (100..0)
-                    "agent": ShipSnapshot,       # this pilot's ship state
-                    "opponent": ShipSnapshot,    # opposing pilot's ship state
-                    "bullets": [                 # every active bullet in the arena
-                        {
-                            "owner": "yellow" | "red",
-                            "position_m": (x, y),       # upper-left corner, metres
-                            "velocity_mps": (vx, vy),   # (+90, 0) yellow / (-90, 0) red
-                        },
-                        ...
-                    ],
-                    "winner": "yellow" | "red" | "draw" | None,
-                    "reason": "knockout" | "timeout" | "ammo" | None,
-                }
-
-            Both ``agent`` and ``opponent`` are ``ShipSnapshot`` dicts::
-
-                {
-                    "color": "yellow" | "red",
-                    "position_m": (x, y),        # upper-left corner, world metres (+x right, +y down)
-                    "velocity_mps": (vx, vy),    # actual displacement over last step / dt, m/s
-                    "hp": int,                   # current health (0..10); determines win condition
-                    "double_damage": bool,       # True when 0 < hp <= LOW_HP (3); bullets deal 2 HP
-                    "ammo_in_magazine": int,     # loaded rounds remaining before reload (0..30)
-                    "reserve_ammo": int,         # backup rounds not yet loaded (0..60)
-                    "total_ammo": int,           # ammo_in_magazine + reserve_ammo (0..90)
-                    "cooldown_remaining_s": float,  # per-shot shooting cooldown left (0..0.5 s)
-                    "reload_remaining_s": float,    # magazine reload time left (0..5.0 s, distinct from cooldown)
-                    "can_fire": bool,            # True if a shot can fire within the next step
-                }
-        """
-        y_ready, r_ready = self.can_fire
-        yellow = self.yellow.snapshot(self.tick, y_ready)
-        red = self.red.snapshot(self.tick, r_ready)
-        bullets = [
-            {"owner": ship.color, "position_m": (x, y),
-             "velocity_mps": (ship.direction * BULLET_STEP * FPS, 0.0)}
-            for ship in (self.yellow, self.red) for x, y in ship.bullets
-        ]
-        view = {
-            "elapsed_s": self.tick / FPS,
-            "time_remaining_s": (ROUND_TICKS - self.tick) / FPS,
-            "agent": yellow,
-            "opponent": red,
-            "bullets": bullets,
-            "winner": self.winner,
-            "reason": self.reason,
-        }
-        # Keep both views independent if a caller edits its local copy.
-        other = dict(view, agent=red.copy(), opponent=yellow.copy(),
-                     bullets=[b.copy() for b in bullets])
-        return view, other
+        return observe(self.yellow, self.red, self.tick), observe(self.red, self.yellow, self.tick)
 
     def step(self, yellow_action, red_action):
-        """Advance the duel by up to ``REPEAT`` (5) ticks and return the result.
+        """Return ((yellow_obs, red_obs), yellow_reward, done) after up to five ticks.
 
-        Args:
-            yellow_action: ``(move_id, fire)`` for Yellow, where ``move_id``
-                is an int in ``0..8`` indexing ``MOVES`` in pilot-local
-                ``(forward, down)`` coordinates and ``fire`` is a bool.
-            red_action: ``(move_id, fire)`` for Red in the same pilot-local
-                format (forward moves left in world coordinates).
-
-        Returns:
-            tuple: ``((yellow_obs, red_obs), yellow_reward, done)``, where
-            ``yellow_obs`` and ``red_obs`` follow ``observations()``,
-            ``yellow_reward`` is ``0.1`` per net HP dealt plus ``+1/0/-1``
-            on win/draw/loss (Red receives ``-yellow_reward``), and ``done``
-            is a bool. On termination inspect ``winner`` and ``reason``,
-            then call ``reset()``.
+        Reward is 0.1 per net HP dealt, plus +1/0/-1 for a win/draw/loss.
+        On termination inspect self.winner and self.reason, then call reset().
         """
         if self.done:
             raise RuntimeError("Round finished. Call reset() before step().")
@@ -230,8 +154,7 @@ class SpaceDuel:
             raise ValueError("Move IDs must be in 0..8")
         y_move, r_move = MOVES[ym], MOVES[rm]
         y, r = self.yellow, self.red
-        start = self.tick
-        yx, yy, rx, ry = y.x, y.y, r.x, r.y
+        start, y0, r0 = self.tick, y.y, r.y
         old_lead = y.hp - r.hp
 
         for _ in range(REPEAT):
@@ -254,24 +177,17 @@ class SpaceDuel:
                 self.reason = "ammo"
                 break
 
-        # Use actual displacement over this step, including clipped movement.
-        dt = (self.tick - start) / FPS
-        y.vx, y.vy = (y.x - yx) / dt, (y.y - yy) / dt
-        r.vx, r.vy = (r.x - rx) / dt, (r.y - ry) / dt
+        y.vy = (y.y - y0) / (self.tick - start)
+        r.vy = (r.y - r0) / (self.tick - start)
         lead = y.hp - r.hp
         reward = 0.1 * (lead - old_lead)  # Net HP damage this decision.
         if self.done:
             self.winner = "yellow" if lead > 0 else "red" if lead < 0 else "draw"
             reward += (lead > 0) - (lead < 0)
-        views = self.observations()
-        if self.log_seconds and self.tick // FPS > start // FPS:
-            print(json.dumps(views[0]), flush=True)
-        return views, reward, self.done
+        return self.observations(), reward, self.done
 
     def render(self):
         """Optional playback at game speed. Return False if the window is closed."""
-        import os
-        os.environ.setdefault("PYGAME_HIDE_SUPPORT_PROMPT", "1")
         import pygame as pg
 
         if self.screen is None:
@@ -320,15 +236,14 @@ if __name__ == "__main__":
     import random
     import sys
 
+    env, rng = SpaceDuel(), random.Random(42)
     watch = "--watch" in sys.argv
-    env, rng = SpaceDuel(log_seconds=watch), random.Random(42)
     while not env.done:
         env.step((rng.randrange(N_MOVES), True), (rng.randrange(N_MOVES), True))
         if watch and not env.render():
             break
     if env.done:
-        print(f"{env.winner} ({env.reason}) | HP {env.yellow.hp}-{env.red.hp} | {env.tick/FPS:.2f}s",
-              file=sys.stderr if watch else sys.stdout)
+        print(f"{env.winner} ({env.reason}) | HP {env.yellow.hp}-{env.red.hp} | {env.tick/FPS:.2f}s")
         if env.screen is not None:  # Show the result only during interactive playback.
             for _ in range(5 * FPS // REPEAT):
                 if not env.render():
