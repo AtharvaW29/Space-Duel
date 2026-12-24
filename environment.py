@@ -1,10 +1,11 @@
 """Two-player space duel. Run with Python 3 and pygame installed.
 
-Yellow uses WASD and left Ctrl. Red uses the arrows and right Ctrl.
-Tap Ctrl for one shot or hold it to keep firing. Empty magazines reload
-automatically. Place the original Assets folder beside this file for art and audio.
+To play agent1 against agent2 instead, swapping sides every game:
+    python environment.py --games 24
+    python environment.py --games 2 --watch
 """
 
+import argparse
 import math
 from pathlib import Path
 
@@ -252,8 +253,63 @@ def main():
                     return
 
 
+def run_agent_games(games, seed=0, watch=False):
+    """Play agent1 against agent2 on the headless engine and print the results."""
+    import torch
+
+    from agent1.inference import load_agent as load_agent1
+    from agent1.utils import AgentDuel  # SpaceDuel with working observations.
+    from agent2.inference import load_agent as load_agent2
+
+    torch.set_num_threads(1)  # Both networks are small and run fastest this way.
+    agents = {"agent1": load_agent1(seed=seed), "agent2": load_agent2(seed=seed + 1)}
+    wins = {"agent1": 0, "agent2": 0, "draw": 0}
+    env = AgentDuel()
+    for game in range(1, games + 1):
+        # Odd games put agent1 on Yellow, even games put it on Red.
+        yellow, red = ("agent1", "agent2") if game % 2 else ("agent2", "agent1")
+        observations = env.reset()
+        for agent in agents.values():
+            agent.reset()
+        while not env.done:
+            observations, _, _ = env.step(agents[yellow].act(observations[0]),
+                                          agents[red].act(observations[1]))
+            if watch and not env.render():
+                print("Window closed. Stopping before this game finished.")
+                games = game - 1
+                break
+        if not env.done:
+            break
+        winner = {"yellow": yellow, "red": red}.get(env.winner, "draw")
+        wins[winner] += 1
+        hp = {yellow: env.yellow.hp, red: env.red.hp}
+        print(f"Game {game}/{games} | yellow {yellow}, red {red} | winner: {winner}"
+              f" ({env.reason}) | HP agent1 {hp['agent1']}, agent2 {hp['agent2']}", flush=True)
+    env.close()
+    print(f"\n{games} games | agent1 {wins['agent1']} wins | agent2 {wins['agent2']} wins"
+          f" | {wins['draw']} draws")
+    return wins
+
+
+def parse_args():
+    parser = argparse.ArgumentParser(description="Play Space Duel, or run agent1 against agent2.")
+    parser.add_argument("--games", type=int, help="number of agent1 vs agent2 games to run")
+    parser.add_argument("--seed", type=int, default=0, help="seed for both agents (default 0)")
+    parser.add_argument("--watch", action="store_true", help="show the agent games at normal speed")
+    args = parser.parse_args()
+    if args.games is not None and args.games < 1:
+        parser.error("--games must be at least 1")
+    if args.watch and args.games is None:
+        parser.error("--watch needs --games")
+    return args
+
+
 if __name__ == "__main__":
+    args = parse_args()
     try:
-        main()
+        if args.games:
+            run_agent_games(args.games, args.seed, args.watch)
+        else:
+            main()
     finally:
         pygame.quit()
